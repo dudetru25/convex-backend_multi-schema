@@ -198,7 +198,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_register_and_validate() {
+    fn test_namespace_rejects_another_project() {
         let registry = ProjectRegistry::new();
 
         // Register a namespace
@@ -208,17 +208,6 @@ mod tests {
 
         assert_eq!(reg.namespace, "ECommerce");
         assert_eq!(reg.project_id, "ecommerce-app");
-
-        // Validate ownership with correct project_id
-        registry
-            .validate_ownership("ECommerce", "ecommerce-app")
-            .unwrap();
-
-        // Same project re-registering same namespace should succeed (multi-dev)
-        let re_reg = registry
-            .register_namespace("ECommerce".to_string(), "ecommerce-app".to_string())
-            .unwrap();
-        assert_eq!(re_reg.project_id, "ecommerce-app");
 
         // Different project registering same namespace should fail
         let err = registry
@@ -234,68 +223,41 @@ mod tests {
         let first = registry
             .register_namespace("ECommerce".to_string(), "ecommerce-app".to_string())
             .unwrap();
-
-        // Small delay to ensure timestamp differs
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        // Registration timestamps use whole seconds. Seed a previous deployment.
+        {
+            let mut registrations = registry.registrations.write().unwrap();
+            let previous = registrations.get_mut(&first.namespace).unwrap();
+            previous.first_deployed = 1;
+            previous.last_deployed = 2;
+        }
 
         let second = registry
-            .register_namespace("ECommerce".to_string(), "ecommerce-app".to_string())
+            .register_namespace(first.namespace, first.project_id)
             .unwrap();
 
-        assert_eq!(first.first_deployed, second.first_deployed);
-        assert!(second.last_deployed >= first.last_deployed);
+        assert_eq!(second.project_id, "ecommerce-app");
+        assert_eq!(second.first_deployed, 1);
+        assert!(second.last_deployed > 2);
+        let stored = registry.get_registration("ECommerce").unwrap().unwrap();
+        assert_eq!(stored.last_deployed, second.last_deployed);
     }
 
     #[test]
-    fn test_invalid_ownership() {
+    fn test_validate_ownership_before_and_after_registration() {
         let registry = ProjectRegistry::new();
-
+        registry
+            .validate_ownership("ECommerce", "ecommerce-app")
+            .unwrap();
         registry
             .register_namespace("ECommerce".to_string(), "ecommerce-app".to_string())
             .unwrap();
-
-        // Validate with wrong project_id should fail
+        registry
+            .validate_ownership("ECommerce", "ecommerce-app")
+            .unwrap();
         let err = registry
             .validate_ownership("ECommerce", "wrong-project")
             .unwrap_err();
         assert!(err.to_string().contains("already owned"));
-
-        // Validate with correct project_id should succeed
-        registry
-            .validate_ownership("ECommerce", "ecommerce-app")
-            .unwrap();
-    }
-
-    #[test]
-    fn test_unregistered_namespace_passes_validation() {
-        let registry = ProjectRegistry::new();
-
-        // Validating a namespace that doesn't exist should pass (no owner yet)
-        registry
-            .validate_ownership("NewNamespace", "any-project")
-            .unwrap();
-    }
-
-    #[test]
-    fn test_update_registration() {
-        let registry = ProjectRegistry::new();
-
-        registry
-            .register_namespace("ECommerce".to_string(), "ecommerce-app".to_string())
-            .unwrap();
-
-        // Update with table names
-        registry
-            .update_registration(
-                "ECommerce",
-                vec!["products".to_string(), "orders".to_string()],
-            )
-            .unwrap();
-
-        // Verify update
-        let reg = registry.get_registration("ECommerce").unwrap().unwrap();
-        assert_eq!(reg.table_names.len(), 2);
-        assert_eq!(reg.table_names[0], "products");
     }
 
     #[test]
@@ -310,8 +272,14 @@ mod tests {
             .register_namespace("UserService".to_string(), "user-service".to_string())
             .unwrap();
 
-        let all = registry.get_all_registrations().unwrap();
-        assert_eq!(all.len(), 2);
+        let mut namespaces: Vec<_> = registry
+            .get_all_registrations()
+            .unwrap()
+            .into_iter()
+            .map(|registration| registration.namespace)
+            .collect();
+        namespaces.sort_unstable();
+        assert_eq!(namespaces, ["ECommerce", "UserService"]);
     }
 
     #[test]
@@ -323,7 +291,10 @@ mod tests {
             .register_namespace("ECommerce".to_string(), "ecommerce-app".to_string())
             .unwrap();
         registry
-            .update_registration("ECommerce", vec!["products".to_string()])
+            .update_registration(
+                "ECommerce",
+                vec!["products".to_string(), "orders".to_string()],
+            )
             .unwrap();
 
         // Create a second registry pointing at the same directory -- should load from
@@ -331,7 +302,7 @@ mod tests {
         let registry2 = ProjectRegistry::with_persistence(dir.path().to_path_buf()).unwrap();
         let reg = registry2.get_registration("ECommerce").unwrap().unwrap();
         assert_eq!(reg.project_id, "ecommerce-app");
-        assert_eq!(reg.table_names, vec!["products".to_string()]);
+        assert_eq!(reg.table_names, ["products", "orders"]);
     }
 
     #[test]
